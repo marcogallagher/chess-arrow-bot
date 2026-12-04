@@ -1,3 +1,4 @@
+
 package com.jbx.chessarrow
 
 import android.content.Context
@@ -13,41 +14,58 @@ import kotlin.math.sin
 
 class OverlayView(context: Context) : View(context) {
 
-    @Volatile
-    private var startPoint: PointF? = null
+    private data class ArrowState(
+        val from: PointF,
+        val to: PointF,
+        val sourceWidth: Int,
+        val sourceHeight: Int
+    )
 
     @Volatile
-    private var endPoint: PointF? = null
+    private var arrowState: ArrowState? = null
+
+    private val density = resources.displayMetrics.density
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#00FFFF")
         style = Paint.Style.STROKE
-        strokeWidth = 40f
+        strokeWidth = 24f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
-        alpha = 100
+        alpha = 90
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#00E5FF")
         style = Paint.Style.STROKE
-        strokeWidth = 18f
+        strokeWidth = 8f * density
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
 
-    fun drawArrow(from: PointF, to: PointF) {
+    fun drawArrow(
+        from: PointF,
+        to: PointF,
+        fullWidth: Int,
+        fullHeight: Int
+    ) {
+        if (fullWidth <= 0 || fullHeight <= 0) return
+
         post {
-            startPoint = PointF(from.x, from.y)
-            endPoint = PointF(to.x, to.y)
+            arrowState = ArrowState(
+                PointF(from.x, from.y),
+                PointF(to.x, to.y),
+                fullWidth,
+                fullHeight
+            )
+
             invalidate()
         }
     }
 
     fun clearArrow() {
         post {
-            startPoint = null
-            endPoint = null
+            arrowState = null
             invalidate()
         }
     }
@@ -55,10 +73,23 @@ class OverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        val start = startPoint ?: return
-        val end = endPoint ?: return
+        val arrow = arrowState ?: return
 
-        if (width == 0 || height == 0) return
+        if (width <= 0 || height <= 0) return
+
+        // Konversi koordinat screenshot ke koordinat OverlayView.
+        val scaleX = width.toFloat() / arrow.sourceWidth
+        val scaleY = height.toFloat() / arrow.sourceHeight
+
+        val start = PointF(
+            arrow.from.x * scaleX,
+            arrow.from.y * scaleY
+        )
+
+        val end = PointF(
+            arrow.to.x * scaleX,
+            arrow.to.y * scaleY
+        )
 
         val dx = end.x - start.x
         val dy = end.y - start.y
@@ -67,8 +98,8 @@ class OverlayView(context: Context) : View(context) {
         val midY = start.y + dy / 2f
 
         val control = PointF(
-            midX - dy * 0.25f,
-            midY + dx * 0.25f
+            midX - dy * 0.18f,
+            midY + dx * 0.18f
         )
 
         val path = Path().apply {
@@ -89,7 +120,7 @@ class OverlayView(context: Context) : View(context) {
             end.x - control.x
         )
 
-        val arrowSize = 60f
+        val arrowSize = 30f * density
         val spread = Math.PI / 5
 
         val p1x = end.x -
