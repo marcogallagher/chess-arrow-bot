@@ -18,31 +18,34 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
-    
-    private val REQ_MEDIA_PROJECTION = 1001
+
+    private val requestProjection = 1001
     private lateinit var statusText: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
+
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
             gravity = Gravity.CENTER
+            setBackgroundColor(Color.WHITE)
             setPadding(60, 60, 60, 60)
         }
 
-        // Judul Neo-Brutalism
-        val titleText = TextView(this).apply {
+        val title = TextView(this).apply {
             text = "CHESS ARROW"
             textSize = 32f
             setTextColor(Color.BLACK)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+            typeface = Typeface.create(
+                "sans-serif-black",
+                Typeface.BOLD
+            )
             gravity = Gravity.CENTER
             setPadding(30, 30, 30, 30)
+
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FFDE00")) // Kuning
-                setStroke(6, Color.BLACK) // Garis hitam tebal
+                setColor(Color.parseColor("#FFDE00"))
+                setStroke(6, Color.BLACK)
             }
         }
 
@@ -50,65 +53,127 @@ class MainActivity : AppCompatActivity() {
             text = "STATUS: SIAP"
             textSize = 16f
             setTextColor(Color.BLACK)
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 50, 0, 50)
         }
 
-        val btnStart = Button(this).apply {
+        val startButton = Button(this).apply {
             text = "NYALAKAN PANAH"
             textSize = 20f
             setTextColor(Color.BLACK)
-            typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-            setPadding(40, 40, 40, 40)
+            typeface = Typeface.create(
+                "sans-serif-black",
+                Typeface.BOLD
+            )
+
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#FFDE00"))
                 setStroke(6, Color.BLACK)
             }
-            // Efek bayangan tebal pas ditekan
-            stateListAnimator = null 
-            setOnClickListener { 
-                animate().translationX(5f).translationY(5f).setDuration(50).withEndAction {
-                    animate().translationX(0f).translationY(0f).setDuration(50)
-                }
-                mulaiBot() 
+
+            stateListAnimator = null
+
+            setOnClickListener {
+                animate()
+                    .translationX(5f)
+                    .translationY(5f)
+                    .setDuration(50)
+                    .withEndAction {
+                        animate()
+                            .translationX(0f)
+                            .translationY(0f)
+                            .setDuration(50)
+                    }
+
+                startChessArrow()
             }
         }
 
-        layout.addView(titleText)
+        layout.addView(title)
         layout.addView(statusText)
-        layout.addView(btnStart)
+        layout.addView(startButton)
+
         setContentView(layout)
     }
 
-    private fun mulaiBot() {
+    private fun startChessArrow() {
+
         if (!Settings.canDrawOverlays(this)) {
-            statusText.text = "STATUS: MINTA IZIN OVERLAY..."
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            statusText.text = "STATUS: IZIN OVERLAY DIPERLUKAN"
+
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+
             return
         }
 
-        statusText.text = "STATUS: MINTA IZIN REKAM LAYAR..."
-        val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        startActivityForResult(projectionManager.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+        // Mulai overlay terlebih dahulu.
+        startService(
+            Intent(this, OverlayService::class.java)
+        )
+
+        statusText.text = "STATUS: MEMINTA IZIN SCREEN CAPTURE"
+
+        val manager = getSystemService(
+            Context.MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
+
+        startActivityForResult(
+            manager.createScreenCaptureIntent(),
+            requestProjection
+        )
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    @Deprecated("Using legacy activity result API")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
         super.onActivityResult(requestCode, resultCode, data)
-        
-        if (requestCode == REQ_MEDIA_PROJECTION && resultCode == Activity.RESULT_OK && data != null) {
-            val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
-                putExtra("resultCode", resultCode)
-                putExtra("data", data)
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+
+        if (requestCode != requestProjection) return
+
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            statusText.text = "STATUS: SCREEN CAPTURE DITOLAK"
+            return
+        }
+
+        val serviceIntent = Intent(
+            this,
+            ScreenCaptureService::class.java
+        ).apply {
+            putExtra("resultCode", resultCode)
+            putExtra("data", data)
+        }
+
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
             }
-            
-            startService(Intent(this, OverlayService::class.java))
-            statusText.text = "STATUS: PANAH AKTIF!"
-            Toast.makeText(this, "Buka Chess.com & Nyalakan Panah!", Toast.LENGTH_LONG).show()
+
+            statusText.text = "STATUS: SCREEN CAPTURE AKTIF"
+
+            Toast.makeText(
+                this,
+                "Chess Arrow siap. Buka papan catur!",
+                Toast.LENGTH_LONG
+            ).show()
+
+        } catch (e: Exception) {
+            statusText.text = "STATUS: GAGAL MENJALANKAN SERVICE"
+
+            Toast.makeText(
+                this,
+                e.message ?: "Unknown error",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 }
