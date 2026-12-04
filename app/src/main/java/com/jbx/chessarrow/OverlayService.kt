@@ -1,3 +1,4 @@
+
 package com.jbx.chessarrow
 
 import android.app.Service
@@ -7,6 +8,8 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
@@ -38,6 +41,7 @@ class OverlayService : Service() {
         instance = this
 
         if (!Settings.canDrawOverlays(this)) {
+            Log.e("OverlayService", "Izin overlay belum diberikan")
             stopSelf()
             return
         }
@@ -46,9 +50,7 @@ class OverlayService : Service() {
             WINDOW_SERVICE
         ) as WindowManager
 
-        // Pasang layer panah terlebih dahulu.
         setupArrowLayer()
-
         createFloatingBall()
     }
 
@@ -60,15 +62,27 @@ class OverlayService : Service() {
         }
     }
 
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        val metrics = DisplayMetrics()
+
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+
+        return Pair(
+            metrics.widthPixels,
+            metrics.heightPixels
+        )
+    }
+
     private fun setupArrowLayer() {
 
-        val metrics = resources.displayMetrics
+        val (width, height) = getRealScreenSize()
 
         val view = OverlayView(this)
 
         val params = WindowManager.LayoutParams(
-            metrics.widthPixels,
-            metrics.heightPixels,
+            width,
+            height,
             getOverlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -84,11 +98,13 @@ class OverlayService : Service() {
             windowManager.addView(view, params)
             overlayView = view
 
-        } catch (e: Exception) {
-            android.util.Log.e(
+            Log.d(
                 "OverlayService",
-                "Overlay error: ${e.message}"
+                "Arrow layer dibuat: ${width}x$height"
             )
+
+        } catch (e: Exception) {
+            Log.e("OverlayService", "Arrow layer gagal dibuat", e)
         }
     }
 
@@ -126,10 +142,7 @@ class OverlayService : Service() {
         try {
             windowManager.addView(floatingBall, params)
         } catch (e: Exception) {
-            android.util.Log.e(
-                "OverlayService",
-                "Floating ball error: ${e.message}"
-            )
+            Log.e("OverlayService", "Floating ball gagal dibuat", e)
         }
     }
 
@@ -155,11 +168,7 @@ class OverlayService : Service() {
 
                 isCheatActive = !isCheatActive
 
-                text = if (isCheatActive) {
-                    "Matikan Panah"
-                } else {
-                    "Nyalakan Panah"
-                }
+                toggleButtonText(this, isCheatActive)
 
                 ScreenCaptureService.botEnabled = isCheatActive
 
@@ -201,27 +210,39 @@ class OverlayService : Service() {
         )
     }
 
+    private fun toggleButtonText(
+        button: Button,
+        active: Boolean
+    ) {
+        button.text = if (active) {
+            "Matikan Panah"
+        } else {
+            "Nyalakan Panah"
+        }
+    }
+
     override fun onDestroy() {
+
         ScreenCaptureService.botEnabled = false
 
         try {
-            if (::floatingBall.isInitialized &&
-                floatingBall.isAttachedToWindow
-            ) {
-                windowManager.removeView(floatingBall)
-            }
+            if (::windowManager.isInitialized) {
 
-            overlayView?.let {
-                if (it.isAttachedToWindow) {
-                    windowManager.removeView(it)
+                if (::floatingBall.isInitialized &&
+                    floatingBall.isAttachedToWindow
+                ) {
+                    windowManager.removeView(floatingBall)
+                }
+
+                overlayView?.let {
+                    if (it.isAttachedToWindow) {
+                        windowManager.removeView(it)
+                    }
                 }
             }
 
         } catch (e: Exception) {
-            android.util.Log.e(
-                "OverlayService",
-                "Destroy error: ${e.message}"
-            )
+            Log.e("OverlayService", "Destroy error", e)
         }
 
         overlayView = null
