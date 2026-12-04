@@ -1,216 +1,320 @@
+
 package com.jbx.chessarrow
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
-import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 object StockfishBridge {
 
-    private const val TAG = "Stockfish"
+    private const val TAG = "StockfishBridge"
 
+    /*
+     * URL lama dari kode kamu.
+     *
+     * Belum terverifikasi valid sebagai binary Android.
+     * Ganti dengan URL direct download binary Android ARM64
+     * yang benar-benar kompatibel.
+     */
     private const val ENGINE_URL =
         "https://github.com/official-stockfish/Stockfish/releases/download/sf_16.1/stockfish-android-armv8"
+
+    private const val MIN_FILE_SIZE = 100_000L
+
+    private const val DOWNLOAD_TIMEOUT = 30000
+    private const val ENGINE_TIMEOUT = 15000
+    private const val SEARCH_TIMEOUT = 30000
+
+    private var engineProcess: Process? = null
+    private var writer: BufferedWriter? = null
+
+    private val outputQueue = LinkedBlockingQueue<String>()
 
     private val lock = Any()
 
     @Volatile
-    private var process: Process? = null
-
-    @Volatile
-    private var writer: BufferedWriter? = null
-
-    @Volatile
-    private var reader: BufferedReader? = null
-
-    @Volatile
-    private var engineReady = false
+    private var initialized = false
 
     @Volatile
     private var initializing = false
 
     @Volatile
-    private var readyLatch = CountDownLatch(1)
+    private var lastError = "Belum diinisialisasi"
+
+    private lateinit var engineFile: File
 
     fun init(context: Context) {
-
         synchronized(lock) {
-
-            if (initializing ||
-                (process?.isAlive == true && engineReady)
-            ) {
-                return
-            }
-
+            if (initialized || initializing) return
             initializing = true
-            engineReady = false
-            readyLatch = CountDownLatch(1)
         }
 
         Thread {
-
             try {
-
-                val engineFile = File(
-                    context.filesDir,
+                engineFile = File(
+                    context.applicationContext.filesDir,
                     "stockfish"
                 )
 
-                if (!engineFile.exists() ||
-                    engineFile.length() < 1_000_000L
-                ) {
+                if (!isValidBinary(engineFile)) {
+                    Log.d(TAG, "Binary belum tersedia, mulai download")
 
-                    Log.d(TAG, "Downloading engine...")
-
-                    val connection = URL(ENGINE_URL)
-                        .openConnection() as HttpURLConnection
-
-                    try {
-
-                        connection.connectTimeout = 30000
-                        connection.readTimeout = 60000
-
-                        connection.inputStream.use { input ->
-
-                            val tempFile = File(
-                                context.filesDir,
-                                "stockfish.download"
-                            )
-
-                            tempFile.outputStream().use { output ->
-                                input.copyTo(output)
-                            }
-
-                            if (tempFile.length() < 1_000_000L) {
-                                tempFile.delete()
-                                throw IllegalStateException(
-                                    "Engine download tidak lengkap"
-                                )
-                            }
-
-                            if (engineFile.exists()) {
-                                engineFile.delete()
-                            }
-
-                            if (!tempFile.renameTo(engineFile)) {
-                                throw IllegalStateException(
-                                    "Gagal menyimpan engine"
-                                )
-                            }
-                        }
-
-                    } finally {
-                        connection.disconnect()
+                    if (engineFile.exists()) {
+                        engineFile.delete()
                     }
+
+                    downloadEngine(engineFile)
                 }
 
-                if (!engineFile.setExecutable(true, true) &&
-                    !engineFile.canExecute()
-                ) {
-                    throw IllegalStateException(
-                        "Engine tidak bisa dieksekusi"
+                if (!isValidBinary(engineFile)) {
+                    throw Exception(
+                        "Binary Stockfish tidak valid atau bukan ARM64 Android"
                     )
                 }
 
-                val newProcess = ProcessBuilder(
-                    engineFile.absolutePath
-                )
-                    .redirectErrorStream(true)
-                    .start()
-
-                synchronized(lock) {
-
-                    process = newProcess
-
-                    writer = BufferedWriter(
-                        OutputStreamWriter(
-                            newProcess.outputStream
-                        )
+                if (!engineFile.setExecutable(true, true)) {
+                    throw Exception(
+                        "Gagal memberikan izin executable"
                     )
-
-                    reader = BufferedReader(
-                        InputStreamReader(
-                            newProcess.inputStream
-                        )
-                    )
-
-                    sendCommand("uci")
-
-                    if (!waitForToken("uciok", 15000)) {
-                        throw IllegalStateException(
-                            "Stockfish tidak memberikan uciok"
-                        )
-                    }
-
-                    sendCommand("isready")
-
-                    if (!waitForToken("readyok", 15000)) {
-                        throw IllegalStateException(
-                            "Stockfish tidak memberikan readyok"
-                        )
-                    }
-
-                    engineReady = true
-                    initializing = false
-
-                    Log.d(TAG, "Stockfish siap!")
                 }
+
+                startEngine()
+
+                sendCommand("uci")
+
+                if (!waitForToken("uciok", ENGINE_TIMEOUT)) {
+                    throw Exception(
+                        "Stockfish tidak memberikan respons uciok"
+                    )
+                }
+
+                sendCommand("isready")
+
+                if (!waitForToken("readyok", ENGINE_TIMEOUT)) {
+                    throw Exception(
+                        "Stockfish tidak memberikan respons readyok"
+                    )
+                }
+
+                initialized = true
+                lastError = ""
+
+                Log.d(TAG, "Stockfish berhasil diinisialisasi")
 
             } catch (e: Exception) {
+                initialized = false
+                lastError = e.message ?: "Kesalahan tidak diketahui"
 
-                Log.e(
-                    TAG,
-                    "Initialization failed",
-                    e
-                )
+                Log.e(TAG, "Inisialisasi gagal: $lastError", e)
 
-                synchronized(lock) {
-                    engineReady = false
-                    initializing = false
-
-                    process?.destroy()
-                    process = null
-                    writer = null
-                    reader = null
-                }
+                stopEngine()
 
             } finally {
-                readyLatch.countDown()
+                initializing = false
             }
 
         }.start()
     }
 
-    private fun sendCommand(command: String) {
+    private fun downloadEngine(destination: File) {
 
-        writer?.apply {
-            write(command)
-            newLine()
-            flush()
+        val url = URL(ENGINE_URL)
+
+        val connection = url.openConnection() as HttpURLConnection
+
+        connection.connectTimeout = DOWNLOAD_TIMEOUT
+        connection.readTimeout = DOWNLOAD_TIMEOUT
+        connection.requestMethod = "GET"
+        connection.instanceFollowRedirects = true
+        connection.setRequestProperty(
+            "User-Agent",
+            "ChessArrow-Android"
+        )
+
+        try {
+
+            val responseCode = connection.responseCode
+
+            if (responseCode !in 200..299) {
+                throw Exception(
+                    "Download gagal. HTTP $responseCode"
+                )
+            }
+
+            val tempFile = File(
+                destination.parentFile,
+                "stockfish.download"
+            )
+
+            if (tempFile.exists()) {
+                tempFile.delete()
+            }
+
+            connection.inputStream.use { input ->
+                tempFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+
+            if (!isValidBinary(tempFile)) {
+                tempFile.delete()
+
+                throw Exception(
+                    "File hasil download bukan binary ARM64 ELF yang valid"
+                )
+            }
+
+            if (destination.exists()) {
+                destination.delete()
+            }
+
+            if (!tempFile.renameTo(destination)) {
+                tempFile.delete()
+
+                throw Exception(
+                    "Gagal memindahkan file Stockfish"
+                )
+            }
+
+            Log.d(
+                TAG,
+                "Download selesai: ${destination.length()} bytes"
+            )
+
+        } finally {
+            connection.disconnect()
         }
+    }
+
+    /*
+     * Memeriksa:
+     * - File tersedia
+     * - Ukuran minimal
+     * - Format ELF
+     * - Arsitektur AArch64 (ARM64)
+     */
+    private fun isValidBinary(file: File): Boolean {
+
+        if (!file.exists()) return false
+
+        if (!file.isFile) return false
+
+        if (file.length() < MIN_FILE_SIZE) return false
+
+        if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
+            Log.e(TAG, "Perangkat tidak mendukung ARM64")
+            return false
+        }
+
+        return try {
+            file.inputStream().use { input ->
+
+                val header = ByteArray(20)
+
+                if (input.read(header) != header.size) {
+                    return false
+                }
+
+                // ELF magic
+                val isElf =
+                    header[0] == 0x7F.toByte() &&
+                    header[1] == 'E'.code.toByte() &&
+                    header[2] == 'L'.code.toByte() &&
+                    header[3] == 'F'.code.toByte()
+
+                if (!isElf) return false
+
+                // ELFCLASS64
+                if (header[4] != 2.toByte()) return false
+
+                // e_machine = EM_AARCH64 (183)
+                val machine =
+                    (header[18].toInt() and 0xFF) or
+                    ((header[19].toInt() and 0xFF) shl 8)
+
+                machine == 183
+            }
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Pemeriksaan binary gagal", e)
+            false
+        }
+    }
+
+    private fun startEngine() {
+
+        outputQueue.clear()
+
+        engineProcess = ProcessBuilder(
+            engineFile.absolutePath
+        )
+            .redirectErrorStream(true)
+            .start()
+
+        writer = BufferedWriter(
+            OutputStreamWriter(
+                engineProcess!!.outputStream
+            )
+        )
+
+        val process = engineProcess!!
+
+        Thread {
+            try {
+                process.inputStream.bufferedReader().use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+
+                        outputQueue.offer(line)
+
+                        Log.d(TAG, "ENGINE: $line")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Reader engine error", e)
+            }
+        }.start()
+    }
+
+    private fun sendCommand(command: String) {
+        val currentWriter = writer
+            ?: throw Exception("Engine belum berjalan")
+
+        currentWriter.write(command)
+        currentWriter.newLine()
+        currentWriter.flush()
+
+        Log.d(TAG, "SEND: $command")
     }
 
     private fun waitForToken(
         token: String,
-        timeoutMs: Long
+        timeout: Long
     ): Boolean {
 
-        val start = System.currentTimeMillis()
+        val deadline = System.currentTimeMillis() + timeout
 
-        while (
-            System.currentTimeMillis() - start < timeoutMs
-        ) {
+        while (System.currentTimeMillis() < deadline) {
 
-            val line = reader?.readLine() ?: return false
+            if (engineProcess?.isAlive != true) {
+                throw Exception("Proses Stockfish berhenti")
+            }
 
-            Log.d(TAG, line)
+            val remaining =
+                deadline - System.currentTimeMillis()
+
+            val line = outputQueue.poll(
+                remaining.coerceAtLeast(1),
+                TimeUnit.MILLISECONDS
+            ) ?: return false
 
             if (line.trim() == token) {
                 return true
@@ -225,109 +329,123 @@ object StockfishBridge {
         depth: Int = 12
     ): String? {
 
-        if (!readyLatch.await(30, TimeUnit.SECONDS)) {
-            Log.e(TAG, "Stockfish initialization timeout")
-            return null
-        }
-
-        if (!engineReady) {
-            Log.e(TAG, "Stockfish belum siap")
-            return null
-        }
-
         synchronized(lock) {
 
-            try {
+            if (!initialized) {
+                Log.e(TAG, "Engine belum siap: $lastError")
+                return null
+            }
 
-                if (process?.isAlive != true) {
-                    engineReady = false
-                    return null
+            return try {
+
+                if (engineProcess?.isAlive != true) {
+                    initialized = false
+                    throw Exception("Proses Stockfish sudah mati")
                 }
+
+                outputQueue.clear()
 
                 sendCommand("ucinewgame")
                 sendCommand("isready")
 
-                if (!waitForToken("readyok", 10000)) {
-                    return null
+                if (!waitForToken("readyok", ENGINE_TIMEOUT)) {
+                    throw Exception("Engine tidak siap")
                 }
 
                 sendCommand("position fen $fen")
+                sendCommand("go depth ${depth.coerceIn(1, 30)}")
 
-                sendCommand(
-                    "go depth ${depth.coerceIn(1, 20)}"
-                )
+                val deadline =
+                    System.currentTimeMillis() + SEARCH_TIMEOUT
 
-                val start = System.currentTimeMillis()
+                while (System.currentTimeMillis() < deadline) {
 
-                while (
-                    System.currentTimeMillis() - start < 30000
-                ) {
+                    val remaining =
+                        deadline - System.currentTimeMillis()
 
-                    val line = reader?.readLine() ?: return null
+                    val line = outputQueue.poll(
+                        remaining.coerceAtLeast(1),
+                        TimeUnit.MILLISECONDS
+                    ) ?: break
 
-                    Log.d(TAG, line)
+                    if (line.startsWith("bestmove ")) {
 
-                    if (line.startsWith("bestmove")) {
-
-                        val result = line
+                        val move = line
+                            .removePrefix("bestmove ")
                             .trim()
-                            .split(Regex("\\s+"))
-                            .getOrNull(1)
+                            .split(" ")
+                            .firstOrNull()
 
                         if (
-                            result == null ||
-                            result == "0000" ||
-                            result == "(none)"
+                            move.isNullOrBlank() ||
+                            move == "(none)" ||
+                            move == "0000"
                         ) {
+                            Log.e(TAG, "Best move tidak tersedia")
                             return null
                         }
 
-                        return result
+                        Log.d(TAG, "BEST MOVE: $move")
+
+                        return move
                     }
                 }
 
-                Log.e(TAG, "Analysis timeout")
+                throw Exception("Waktu pencarian Stockfish habis")
 
             } catch (e: Exception) {
 
-                Log.e(
-                    TAG,
-                    "Analysis error",
-                    e
-                )
+                lastError = e.message ?: "Kesalahan engine"
+
+                Log.e(TAG, "Analisis gagal: $lastError", e)
+
+                initialized = false
+                stopEngine()
+
+                null
             }
         }
+    }
 
-        return null
+    fun getStatus(): String {
+        return when {
+            initialized -> "Stockfish siap"
+            initializing -> "Stockfish sedang disiapkan"
+            else -> "Stockfish gagal: $lastError"
+        }
+    }
+
+    private fun stopEngine() {
+
+        try {
+            writer?.write("quit")
+            writer?.newLine()
+            writer?.flush()
+        } catch (_: Exception) {
+        }
+
+        try {
+            engineProcess?.destroy()
+        } catch (_: Exception) {
+        }
+
+        try {
+            if (engineProcess?.isAlive == true) {
+                engineProcess?.destroyForcibly()
+            }
+        } catch (_: Exception) {
+        }
+
+        writer = null
+        engineProcess = null
+
+        outputQueue.clear()
+        initialized = false
     }
 
     fun shutdown() {
-
         synchronized(lock) {
-
-            try {
-                writer?.let {
-                    it.write("quit\n")
-                    it.flush()
-                }
-            } catch (_: Exception) {
-            }
-
-            try {
-                process?.destroy()
-            } catch (_: Exception) {
-            }
-
-            process = null
-            writer = null
-            reader = null
-
-            engineReady = false
-            initializing = false
-
-            readyLatch.countDown()
+            stopEngine()
         }
-
-        Log.d(TAG, "Stockfish stopped")
     }
 }
