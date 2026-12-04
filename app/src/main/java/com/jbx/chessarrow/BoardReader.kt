@@ -6,94 +6,224 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
 object BoardReader {
-    // =======================================================
-    // MASUKIN API KEY GROQ LO DI SINI (yang diawali gsk_)
-    private const val API_KEY = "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"
-    // =======================================================
-    
-    private const val API_URL = "https://api.groq.com/openai/v1/chat/completions"
-    private var lastFen = ""
+
+    private const val API_KEY =
+        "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"
+
+    private const val API_URL =
+        "https://api.groq.com/openai/v1/chat/completions"
+
+    private const val MODEL =
+        "qwen/qwen3.8-27b"
 
     fun processFrame(boardBmp: Bitmap): String {
-        val outputStream = ByteArrayOutputStream()
-        // Kompres ke JPEG kualitas 70 biar ringan
-        boardBmp.compress(Bitmap.CompressFormat.JPEG, 70, outputStream)
-        val base64Image = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
 
-        val fen = askGroq(base64Image)
-        
-        if (fen.isNotEmpty() && fen != lastFen) {
-            lastFen = fen
-            Log.d("BoardReader", "FEN dari AI: $fen")
-            return fen
+        if (API_KEY.startsWith("ISI_")) {
+            Log.e("BoardReader", "API key belum diisi")
+            return ""
         }
-        return ""
+
+        val output = ByteArrayOutputStream()
+
+        return try {
+
+            boardBmp.compress(
+                Bitmap.CompressFormat.JPEG,
+                75,
+                output
+            )
+
+            val base64 = Base64.encodeToString(
+                output.toByteArray(),
+                Base64.NO_WRAP
+            )
+
+            val result = askGroq(base64)
+
+            if (isValidFen(result)) {
+                Log.d("BoardReader", "FEN: $result")
+                result
+            } else {
+                Log.e("BoardReader", "FEN tidak valid: $result")
+                ""
+            }
+
+        } catch (e: Exception) {
+            Log.e(
+                "BoardReader",
+                "Processing error: ${e.message}"
+            )
+            ""
+        } finally {
+            output.close()
+        }
+    }
+
+    private fun isValidFen(fen: String): Boolean {
+
+        val parts = fen.trim().split(Regex("\\s+"))
+
+        if (parts.size != 6) return false
+
+        if (parts[1] !in listOf("w", "b")) return false
+
+        if (!Regex("^(?:-|K?Q?k?q?)$").matches(parts[2])) {
+            return false
+        }
+
+        if (!Regex("^(?:-|[a-h][36])$").matches(parts[3])) {
+            return false
+        }
+
+        if (parts[4].toIntOrNull() == null) return false
+        if (parts[5].toIntOrNull() == null) return false
+
+        val ranks = parts[0].split("/")
+
+        if (ranks.size != 8) return false
+
+        for (rank in ranks) {
+
+            var count = 0
+
+            for (character in rank) {
+                if (character in '1'..'8') {
+                    count += character.digitToInt()
+                } else if (character in "prnbqkPRNBQK") {
+                    count++
+                } else {
+                    return false
+                }
+            }
+
+            if (count != 8) return false
+        }
+
+        if (parts[0].count { it == 'K' } != 1) return false
+        if (parts[0].count { it == 'k' } != 1) return false
+
+        return true
     }
 
     private fun askGroq(base64Image: String): String {
+
+        val connection = URL(API_URL).openConnection()
+            as HttpURLConnection
+
         try {
-            val url = URL(API_URL)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.setRequestProperty("Authorization", "Bearer $API_KEY")
-            conn.doOutput = true
-            conn.connectTimeout = 15000
-            conn.readTimeout = 15000
 
-            val prompt = "Analyze this chess board image. Return ONLY the FEN string, nothing else. No markdown, no backticks. Just the FEN. Include whose turn it is (w or b) as the second field."
+            connection.requestMethod = "POST"
 
-            val jsonBody = JSONObject()
-            jsonBody.put("model", "qwen-3.8-27b") // Model Vision Groq
-            jsonBody.put("temperature", 0.1)
-            
-            val messages = JSONArray()
-            val userMessage = JSONObject()
-            userMessage.put("role", "user")
-            
-            val contentArray = JSONArray()
-            
-            val textObj = JSONObject()
-            textObj.put("type", "text")
-            textObj.put("text", prompt)
-            contentArray.put(textObj)
-            
-            val imgObj = JSONObject()
-            imgObj.put("type", "image_url")
-            val imgUrlObj = JSONObject()
-            imgUrlObj.put("url", "data:image/jpeg;base64,$base64Image")
-            imgObj.put("image_url", imgUrlObj)
-            contentArray.put(imgObj)
-            
-            userMessage.put("content", contentArray)
-            messages.put(userMessage)
-            jsonBody.put("messages", messages)
+            connection.setRequestProperty(
+                "Content-Type",
+                "application/json"
+            )
 
-            val writer = OutputStreamWriter(conn.outputStream)
-            writer.write(jsonBody.toString())
-            writer.flush()
-            writer.close()
+            connection.setRequestProperty(
+                "Authorization",
+                "Bearer $API_KEY"
+            )
 
-            if (conn.responseCode == 200) {
-                val response = conn.inputStream.bufferedReader().use { it.readText() }
-                val jsonResponse = JSONObject(response)
-                val content = jsonResponse.getJSONArray("choices")
-                    .getJSONObject(0)
-                    .getJSONObject("message")
-                    .getString("content")
-                
-                return content.replace("```", "").replace("FEN:", "").trim()
-            } else {
-                Log.e("BoardReader", "Groq Error: ${conn.responseCode} - ${conn.errorStream?.bufferedReader()?.readText()}")
+            connection.connectTimeout = 20000
+            connection.readTimeout = 30000
+            connection.doOutput = true
+
+            val prompt = """
+                Analyze this chessboard image.
+
+                Return ONLY a valid FEN string.
+                No markdown.
+                No explanation.
+                No code blocks.
+
+                Include the correct side to move.
+                Use w or b as the second FEN field.
+
+                If the board cannot be identified confidently,
+                return INVALID.
+            """.trimIndent()
+
+            val content = JSONArray().apply {
+
+                put(
+                    JSONObject().apply {
+                        put("type", "text")
+                        put("text", prompt)
+                    }
+                )
+
+                put(
+                    JSONObject().apply {
+                        put("type", "image_url")
+
+                        put(
+                            "image_url",
+                            JSONObject().apply {
+                                put(
+                                    "url",
+                                    "data:image/jpeg;base64,$base64Image"
+                                )
+                            }
+                        )
+                    }
+                )
             }
-        } catch (e: Exception) {
-            Log.e("BoardReader", "API Error: ${e.message}")
+
+            val messages = JSONArray().put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put("content", content)
+                }
+            )
+
+            val body = JSONObject().apply {
+                put("model", MODEL)
+                put("temperature", 0.1)
+                put("max_completion_tokens", 300)
+                put("messages", messages)
+            }
+
+            connection.outputStream.use { stream ->
+                stream.write(body.toString().toByteArray(Charsets.UTF_8))
+            }
+
+            val responseCode = connection.responseCode
+
+            if (responseCode != 200) {
+
+                val error = connection.errorStream
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+
+                Log.e(
+                    "BoardReader",
+                    "Groq HTTP $responseCode: $error"
+                )
+
+                return ""
+            }
+
+            val response = connection.inputStream
+                .bufferedReader()
+                .use { it.readText() }
+
+            val result = JSONObject(response)
+                .getJSONArray("choices")
+                .getJSONObject(0)
+                .getJSONObject("message")
+                .getString("content")
+
+            return result
+                .replace("```", "")
+                .replace("FEN:", "")
+                .trim()
+
+        } finally {
+            connection.disconnect()
         }
-        return ""
     }
 }
